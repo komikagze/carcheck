@@ -71,7 +71,12 @@ on:
     # Каждый понедельник в 03:00 UTC (~06:00 по Израилю летом, ~05:00 зимой).
     # Поменять время — поменять cron ниже.
     - cron: "0 3 * * 1"
-  workflow_dispatch: {}   # ручной запуск из вкладки Actions -> Run workflow
+  workflow_dispatch:      # ручной запуск из вкладки Actions -> Run workflow
+    inputs:
+      changes_cursor_override:
+        description: "Одноразово сбросить курсор журнала в Turso на этот id (обычно пусто)"
+        required: false
+        default: ""
 
 permissions:
   contents: write   # нужно, чтобы workflow мог публиковать/обновлять GitHub Release и пушить gh-pages
@@ -105,14 +110,33 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # БД лежит в релизе СЖАТОЙ (carcheck.sqlite3.gz, ~0.5 ГБ вместо ~1.9 ГБ):
+      # лимит ассета GitHub — 2 ГиБ, а несжатая база к 30.11.2026 уже весила
+      # 1.90 ГиБ и росла на ~25 МБ в неделю. Старый несжатый ассет поддержан
+      # на переходный период.
+      #
+      # ВАЖНО: если релиз есть, а скачать из него не вышло — шаг ПАДАЕТ. Раньше
+      # здесь стояло "|| echo первый прогон", и тихий сбой скачивания означал бы
+      # старт с пустой базы и перезапись накопленной истории пустой.
       - name: Download previous database from GitHub Release (db-latest), если уже есть
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p collector/db
-          gh release download db-latest --repo "${{ github.repository }}" \
-            --pattern carcheck.sqlite3 --dir collector/db --clobber \
-            || echo "Релиза db-latest ещё нет — это первый прогон, БД создастся с нуля."
+          REPO="${{ github.repository }}"
+          if gh release view db-latest --repo "$REPO" >/dev/null 2>&1; then
+            if gh release download db-latest --repo "$REPO" \
+                 --pattern carcheck.sqlite3.gz --dir collector/db --clobber; then
+              gunzip -f collector/db/carcheck.sqlite3.gz
+            else
+              echo "Сжатого ассета нет — беру старый несжатый carcheck.sqlite3."
+              gh release download db-latest --repo "$REPO" \
+                --pattern carcheck.sqlite3 --dir collector/db --clobber
+            fi
+            ls -l collector/db/carcheck.sqlite3
+          else
+            echo "Релиза db-latest ещё нет — это первый прогон, БД создастся с нуля."
+          fi
 
       # ВЕЗДЕ python -u. Без него Python буферизует stdout, и строки, записанные
       # перед аварийным завершением, до лога не доезжают. На этом уже обожглись
@@ -131,11 +155,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          gzip -6 -c collector/db/carcheck.sqlite3 > "$RUNNER_TEMP/carcheck.sqlite3.gz"
+          ls -l "$RUNNER_TEMP/carcheck.sqlite3.gz"
           if gh release view db-latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload db-latest collector/db/carcheck.sqlite3 \
+            gh release upload db-latest "$RUNNER_TEMP/carcheck.sqlite3.gz" \
               --repo "${{ github.repository }}" --clobber
+            # Старый несжатый ассет убираем только ПОСЛЕ успешной заливки сжатого.
+            gh release delete-asset db-latest carcheck.sqlite3 \
+              --repo "${{ github.repository }}" -y 2>/dev/null || true
           else
-            gh release create db-latest collector/db/carcheck.sqlite3 \
+            gh release create db-latest "$RUNNER_TEMP/carcheck.sqlite3.gz" \
               --repo "${{ github.repository }}" \
               --title "carcheck: накопленная база (авто-обновление)" \
               --notes "Служебный ассет — перезаписывается еженедельно workflow'ом weekly.yml. Не предназначен для просмотра людьми; текущее состояние сайта смотрите на самом сайте."
@@ -180,6 +209,7 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           TURSO_UPLOAD_ENABLED: "true"
+          TURSO_CHANGES_CURSOR_OVERRIDE: ${{ github.event.inputs.changes_cursor_override }}
         run: |
           if [ "$TURSO_UPLOAD_ENABLED" != "true" ]; then
             echo "[turso] Заливка пропущена: выключатель TURSO_UPLOAD_ENABLED=$TURSO_UPLOAD_ENABLED."

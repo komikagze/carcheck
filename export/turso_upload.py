@@ -347,6 +347,17 @@ def run(db_path: str = None):
     state = get_sync_state(api_url, token)
     print(f"[turso_upload] Курсоры прошлой заливки: {state or 'нет (первый прогон, зальём всё)'}")
 
+    # Одноразовый сброс курсора журнала — для случая, когда нумерация id в базе
+    # разошлась с тем, что лежит в Turso (local_id там ПЕРВИЧНЫЙ КЛЮЧ, и
+    # INSERT OR REPLACE перезапишет чужие строки с теми же id). Задаётся ТОЛЬКО
+    # ручным запуском workflow; по расписанию переменная пустая.
+    override = os.environ.get("TURSO_CHANGES_CURSOR_OVERRIDE", "").strip()
+    if override.isdigit():
+        print(f"[turso_upload] СБРОС курсора журнала: {state.get('changes_cursor')} -> {override} "
+              f"(ручной запуск)", flush=True)
+        set_sync_state(api_url, token, {"changes_cursor": int(override)})
+        state["changes_cursor"] = int(override)
+
     conn = sqlite3.connect(db_path)
     try:
         # ПРЕДПОЛЁТНЫЙ ПОДСЧЁТ. Печатаем план ДО первой записи, чтобы по логу
