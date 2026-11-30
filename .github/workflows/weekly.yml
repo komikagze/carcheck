@@ -200,3 +200,17 @@ jobs:
           path: collector/logs/collector.log
           if-no-files-found: ignore
           retention-days: 14
+
+      # Коллектор при сбое ОДНОГО ресурса логирует [ERROR], но завершается с
+      # кодом 0 — иначе упали бы шаги выгрузки БД и Turso, и данные остальных
+      # ресурсов за неделю пропали бы (источник отдаёт только текущий срез).
+      # Из-за этого 16 и 30.11.2026 прогон был зелёным при несобранном реестре.
+      # Этот шаг идёт последним и краснит прогон, не мешая сохранению данных.
+      - name: Fail run if collector logged errors
+        if: always()
+        run: |
+          if grep -q "\[ERROR\]" collector/logs/collector.log 2>/dev/null; then
+            echo "::error::Коллектор залогировал [ERROR] — часть данных за неделю не собрана"
+            grep "\[ERROR\]" collector/logs/collector.log
+            exit 1
+          fi

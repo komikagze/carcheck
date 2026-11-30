@@ -31,6 +31,7 @@ server/live_api.py и в браузерной версии export/dist_template/
 """
 
 import hashlib
+import http.client
 import json
 import logging
 import time
@@ -94,7 +95,10 @@ def _fetch_page_adaptive(resource_id: str, offset: int, limit: int, fields=None)
         try:
             result, raw = _fetch_page(resource_id, offset, limit, fields=fields)
             return result, raw, limit
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        # IncompleteRead (портал оборвал тело ответа посреди страницы) — наследник
+        # HTTPException, а не OSError: 16 и 30.11.2026 он пробивал все повторы.
+        except (urllib.error.URLError, TimeoutError, OSError,
+                http.client.HTTPException) as e:
             last_err = e
             # Половиним страницу, а не просто ждём: отказ приходит мгновенно и
             # повторяется стабильно — значит дело в размере запроса, и пауза
