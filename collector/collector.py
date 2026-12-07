@@ -478,7 +478,7 @@ def run_resource(conn, resource_key, resource_id, resources_by_id, run_stats):
                 "INSERT INTO snapshots (resource_id, taken_at, source_url, last_modified, sha256, row_count, file_path) "
                 "VALUES (?,?,?,?,?,?,?)",
                 (resource_id, taken_at, res["url"], last_modified, sha256, row_count,
-                 os.path.relpath(archive_path, config.BASE_DIR)),
+                 stored_archive_path(archive_path)),
             )
             snapshot_id = cur.lastrowid
 
@@ -497,6 +497,16 @@ def run_resource(conn, resource_key, resource_id, resources_by_id, run_stats):
         stats = process_ownership_resource(conn, resource_ctx, snapshot_id, row_count)
 
     run_stats[resource_key] = stats
+
+
+def stored_archive_path(archive_path):
+    """Путь архива для snapshots.file_path: относительный от корня проекта,
+    а если архив на другом диске Windows (CARCHECK_ARCHIVE на D:, код на C:) —
+    абсолютный: relpath между дисками бросает ValueError и ронял сборщик."""
+    try:
+        return os.path.relpath(archive_path, config.BASE_DIR)
+    except ValueError:
+        return os.path.abspath(archive_path)
 
 
 def build_odometer_readings(conn, seen_at):
